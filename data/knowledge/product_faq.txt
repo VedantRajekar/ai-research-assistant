@@ -1,0 +1,3 @@
+Nimbus syncs notes across web, Android and iOS. Offline editing is supported on mobile apps, and changes sync when the device reconnects.
+
+Data is encrypted with AES-256 at rest and TLS 1.3 in transit. Notes can be exported as Markdown or PDF.

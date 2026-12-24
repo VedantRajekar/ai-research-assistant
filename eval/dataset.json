@@ -1,0 +1,12 @@
+[
+ {"query": "What is the refund window for annual subscriptions?", "intent": "knowledge", "source": "pricing_and_refunds.md", "contains": "30"},
+ {"query": "How quickly must a severity 1 incident be acknowledged?", "intent": "knowledge", "source": "engineering_handbook.md", "contains": "15"},
+ {"query": "Which encryption protects notes at rest?", "intent": "knowledge", "source": "product_faq.txt", "contains": "AES"},
+ {"query": "How many days of paid leave do engineers get?", "intent": "knowledge", "source": "engineering_handbook.md", "contains": "24"},
+ {"query": "What would 12 Team plan users pay for one month?", "intent": "hybrid", "source": "pricing_and_refunds.md", "tool": "calculator", "contains": "10788"},
+ {"query": "What is (125 * 8) / 4?", "intent": "calculation", "tool": "calculator", "contains": "250"},
+ {"query": "Explain the difference between a list and a tuple in Python.", "intent": "general", "contains": "mutable"},
+ {"query": "Search the web for what DuckDB is.", "intent": "web", "tool": "search_web", "contains": "database"},
+ {"query": "Who won the 2011 cricket world cup?", "intent": "general", "contains": "India"},
+ {"query": "How do I bake a chocolate cake?", "intent": "general", "contains": "flour"}
+]

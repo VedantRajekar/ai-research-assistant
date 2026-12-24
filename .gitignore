@@ -1,0 +1,10 @@
+.env
+*.duckdb
+*.wal
+logs/
+__pycache__/
+.pytest_cache/
+*.db
+tmp/
+
+.venv/

@@ -1,0 +1,13 @@
+agno==3.3.5
+openai==3.76.1
+duckdb==2.0.1
+fastembed==0.10.0
+pypdf==7.4.2
+pydantic==2.14.4
+python-dotenv==1.2.4
+fastapi==0.168.4
+uvicorn==0.58.0
+sqlalchemy[asyncio]==2.1.10
+python-multipart==0.0.37
+pytest==9.2.0
+httpx==0.29.0

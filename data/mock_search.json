@@ -1,0 +1,5 @@
+[
+ {"keywords": ["duckdb"], "title": "DuckDB (mock)", "snippet": "DuckDB is an in-process analytical SQL database."},
+ {"keywords": ["agno"], "title": "Agno (mock)", "snippet": "Agno is a Python framework for building agents."},
+ {"keywords": ["weather", "news", "latest"], "title": "Latest news (mock)", "snippet": "Placeholder result; connect a real search API for live data."}
+]
