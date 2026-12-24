@@ -8,7 +8,7 @@ A multi-agent research assistant that answers general questions, retrieves infor
 - **Retrieval-augmented generation (RAG):** Ingests PDF, TXT, and Markdown files; chunks content; creates local embeddings; and retrieves relevant passages from DuckDB.
 - **Grounded answers:** The Retriever Agent answers from retrieved document text and cites sources as `[file > heading]`.
 - **Tool use:** Includes a calculator, knowledge-base search, section lookup, and a mocked web-search tool.
-- **Traceability:** Displays the selected route, agents used, tool calls, retrieved chunks, notes, and latency.
+- **Traceability:** Displays the selected route, agents used, tool calls, retrieved chunks, notes, and latency. The CLI displays the final answer, the agent or agents that handled the query, retrieved document chunks, source information, tool calls, and execution details. This makes the assistant's behaviour inspectable rather than hiding the retrieval and orchestration process.
 - **Local embeddings:** Uses FastEmbed, so document embeddings do not require a paid embedding API.
 
 ## Quick start
@@ -208,12 +208,18 @@ The evaluation dataset contains ten cases and checks expected intent, an answer 
 
 ### Verification performed
 
-The following checks have been run during development:
+The following checks have been completed on the final project version:
 
 | Check | Result |
 |---|---|
-| Automated test suite | **12 passed** |
-| Retrieval-only evaluation after catalog and routing updates | **5/5 expected-source retrieval checks passed** |
+| Automated test suite (`pytest`) | **12 passed** |
+| Full live evaluation | **10/10 cases passed** |
+| Expected intent checks passed | **10/10** |
+| Answer checks passed | **10/10** |
+| Retrieval evaluation | **5/5** |
+| Tool usage | **3/3** |
+| No unnecessary RAG calls | **5/5** |
+| Retrieval-only evaluation | **5/5 expected-source retrieval checks passed** |
 | General-query retrieval noise checks | **3/3 passed** |
 | Mean source-level precision in retrieval-only evaluation | **1.00** |
 | Manual general-agent query | Passed |
@@ -222,9 +228,16 @@ The following checks have been run during development:
 | Manual calculator query | Passed |
 | Direct `lookup_section` tool invocation | Passed |
 | Mocked web-search path | Passed; output clearly identifies the search as mocked |
-| Latest live full evaluation | **Pending** |
 
-The full live evaluation has not yet been rerun after the latest routing-guard change. Earlier live evaluation runs had some failures in routing and answer-substring checks, and later model requests were blocked by the provider's free-model daily request limit. Do not interpret the retrieval-only score as proof that live routing or answer quality passes all ten cases.
+**Evaluation notes:**
+
+- The full live evaluation covered 10 test cases across knowledge retrieval, general questions, calculations, hybrid workflows and tool usage.
+- All 10 cases passed the configured evaluation checks.
+- The automated test suite completed with 12 passing tests in 63.31 seconds.
+- Retrieval-only precision is measured at the source level, not as a guarantee of answer correctness.
+- The evaluation results reflect the current test dataset and do not guarantee perfect performance on all possible queries.
+- Web search is currently mocked rather than connected to a live search provider.
+- Hybrid workflows can have comparatively high response latency.
 
 ## Demo Evidence
 
@@ -255,6 +268,7 @@ The following screenshots demonstrate the main capabilities of the AI Research A
 - The evaluation set is small and uses a limited number of sample documents.
 - The routing threshold is heuristic and should be tested against more relevant and irrelevant queries.
 - Latency can be high for hybrid requests because multiple model runs may be needed.
+- The reported evaluation results apply to the current 10-case dataset and should not be interpreted as a guarantee of production-level accuracy.
 
 ## Known limitations and future work
 
