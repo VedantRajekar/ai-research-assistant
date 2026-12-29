@@ -8,3 +8,13 @@ __pycache__/
 tmp/
 
 .venv/
+# SQLite files
+*.db-shm
+*.db-wal
+
+# Local backups
+app_backup/
+app_backup_current/
+
+# Manual live model experiment
+test_model_tools.py

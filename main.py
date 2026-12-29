@@ -1,48 +1,108 @@
-"""CLI: python main.py  |  python main.py "question"  """
+
+"""CLI entry point for the AI Research Assistant.
+
+Usage:
+    python main.py
+    python main.py "Explain recursion"
+"""
+
 import sys
 
 from app.agents.coordinator import Coordinator
 from app.schemas import Trace
 
 
-def show(t: Trace) -> None:
-    print(f"\n=== ANSWER ===\n{t.answer}")
-    print(f"\n=== HANDLED BY ===\n{' -> '.join(t.agents_used) or 'Coordinator'}")
-    if t.route:
-        print(f"Intent: {t.route.intent} ({t.route.method}): {t.route.reason}")
-    if t.tool_calls:
+def show(trace: Trace) -> None:
+    """Display the assistant's answer and execution details."""
+
+    print(f"\n=== ANSWER ===\n{trace.answer}")
+
+    print(
+        f"\n=== HANDLED BY ===\n"
+        f"{' -> '.join(trace.agents_used) or 'Coordinator'}"
+    )
+
+    if trace.route:
+        print(
+            f"Intent: {trace.route.intent} "
+            f"({trace.route.method}): {trace.route.reason}"
+        )
+
+    if trace.tool_calls:
         print("\n=== TOOL CALLS ===")
-        for c in t.tool_calls:
-            shown = f"{len(c.result['matches'])} chunks" if "matches" in c.result else c.result
-            print(f"{c.agent}: {c.tool}({c.args}) -> {str(shown)[:200]}")
+
+        for call in trace.tool_calls:
+            if "matches" in call.result:
+                shown = f"{len(call.result['matches'])} chunks"
+            else:
+                shown = call.result
+
+            print(
+                f"{call.agent}: {call.tool}({call.args}) "
+                f"-> {str(shown)[:200]}"
+            )
+
     print("\n=== RETRIEVED CONTEXT ===")
-    if not t.chunks:
+
+    if not trace.chunks:
         print("(none: no relevant chunks retrieved or RAG not used)")
-    for i, c in enumerate(t.chunks, 1):
-        score = "direct lookup" if c.score is None else f"relevance={c.score}"
-        print(f"\n[{i}] {c.citation}  {score}\n{c.text}")
-    for note in t.notes:
+
+    for index, chunk in enumerate(trace.chunks, 1):
+        score = (
+            "direct lookup"
+            if chunk.score is None
+            else f"relevance={chunk.score}"
+        )
+
+        print(
+            f"\n[{index}] {chunk.citation}  {score}\n"
+            f"{chunk.text}"
+        )
+
+    for note in trace.notes:
         print(f"\nNote: {note}")
-    print(f"\n({t.seconds}s, {t.llm_calls} agent runs)")
+
+    print(f"\n({trace.seconds}s, {trace.llm_calls} tracked Team runs)")
 
 
 def main() -> None:
+    """Start the command-line assistant."""
+
     coordinator = Coordinator()
-    if not coordinator.settings.api_key:
-        print("Warning: OPENROUTER_API_KEY is not set; only pure arithmetic will work.")
-    if len(sys.argv) > 1:
-        show(coordinator.ask(" ".join(sys.argv[1:])))
-        return
-    print("AI Research Assistant. Type 'exit' to quit.")
-    while True:
-        try:
-            query = input("\n> ").strip()
-        except (EOFError, KeyboardInterrupt):
-            break
-        if query.lower() in {"exit", "quit"}:
-            break
-        if query:
-            show(coordinator.ask(query))
+
+    try:
+        if not coordinator.settings.api_key:
+            print(
+                "Warning: OPENROUTER_API_KEY is not configured. "
+                "LLM-powered requests will not work."
+            )
+
+        if len(sys.argv) > 1:
+            query = " ".join(sys.argv[1:])
+            trace = coordinator.ask(query)
+            show(trace)
+            return
+
+        print("AI Research Assistant. Type 'exit' to quit.")
+
+        while True:
+            try:
+                query = input("\n> ").strip()
+
+            except (EOFError, KeyboardInterrupt):
+                print("\nExiting AI Research Assistant.")
+                break
+
+            if query.lower() in {"exit", "quit"}:
+                print("Exiting AI Research Assistant.")
+                break
+
+            if query:
+                trace = coordinator.ask(query)
+                show(trace)
+
+    finally:
+        coordinator.close()
 
 
 if __name__ == "__main__":

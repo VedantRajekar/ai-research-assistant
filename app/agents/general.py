@@ -1,26 +1,43 @@
-"""General Agent: reasoning, calculation and external lookup. No document access."""
+
+"""General-purpose agent for reasoning and web search."""
+
+from agno.agent import Agent
+
 from app.config import Settings
-from app.llm import build_agent, run_agent
-from app.schemas import Trace
-from app.tools.registry import calculator_tool, web_search_tool
+from app.llm import build_model
+from app.tools.registry import web_search_tool
 
 NAME = "General Agent"
+
 INSTRUCTIONS = [
-    "You answer general questions and do reasoning.",
-    "Use calculator for every arithmetic step; never compute in your head.",
-    "Use search_web for recent or external facts, and say that its results are mocked.",
-    "If document findings are provided, use them as the only source for internal facts "
-    "and preserve their citations.",
-    "If a question asks about internal company documents, policies, or product specifications "
-    "and no document findings are provided, do not guess. Say that you cannot verify the "
-    "answer from the available documents.",
+    "You answer general questions, perform reasoning and handle external information.",
+    "Do not perform arithmetic calculations.",
+    "Do not estimate or calculate numerical results mentally.",
+    "Arithmetic calculations must be handled by the Calculator Agent.",
+    "Use search_web for recent or external facts.",
+    "Clearly state that web-search results are mocked, not live.",
+    "For internal company facts, rely only on findings supplied by the Retriever Agent.",
+    "Never invent internal company facts.",
+    "If internal document evidence is unavailable, clearly say that you cannot verify it.",
     "For ordinary general-knowledge questions, answer normally.",
-    "Never invent internal company facts. Be concise.",
+    "Be accurate and concise.",
 ]
 
 
-def run(query: str, settings: Settings, trace: Trace, findings: str = "") -> str:
-    trace.agents_used.append(NAME)
-    tools = [calculator_tool(trace, NAME), web_search_tool(trace, NAME)]
-    prompt = f"Document findings:\n{findings}\n\nQuestion: {query}" if findings else query
-    return run_agent(build_agent(settings, NAME, INSTRUCTIONS, tools), prompt, trace)
+def build_general_agent(settings: Settings, trace) -> Agent:
+    """Build the General Agent with request-specific tools."""
+
+    return Agent(
+        name=NAME,
+        role="Handles general reasoning and external information.",
+        model=build_model(settings),
+        instructions=INSTRUCTIONS,
+        tools=[
+            web_search_tool(trace, NAME),
+        ],
+        tool_call_limit=4,
+        retries=2,
+        delay_between_retries=2,
+        exponential_backoff=True,
+        telemetry=False,
+    )

@@ -1,280 +1,355 @@
+
+
 # AI Research Assistant
 
-A multi-agent research assistant that answers general questions, retrieves information from internal documents, and combines document findings with calculations. Built with Agno, OpenRouter, FastEmbed, and DuckDB.
+An AI-powered multi-agent research assistant built using the **Agno framework** and OpenRouter. It coordinates specialist agents to answer general questions, retrieve information from internal documents, and perform calculations using dedicated tools.
+
+The application combines Retrieval-Augmented Generation (RAG), local embeddings, persistent user memory, and tool-based execution.
 
 ## Features
 
-- **Multi-agent orchestration:** A Coordinator routes queries to a Retriever Agent, a General Agent, or both in sequence.
-- **Retrieval-augmented generation (RAG):** Ingests PDF, TXT, and Markdown files; chunks content; creates local embeddings; and retrieves relevant passages from DuckDB.
-- **Grounded answers:** The Retriever Agent answers from retrieved document text and cites sources as `[file > heading]`.
-- **Tool use:** Includes a calculator, knowledge-base search, section lookup, and a mocked web-search tool.
-- **Traceability:** Displays the selected route, agents used, tool calls, retrieved chunks, notes, and latency. The CLI displays the final answer, the agent or agents that handled the query, retrieved document chunks, source information, tool calls, and execution details. This makes the assistant's behaviour inspectable rather than hiding the retrieval and orchestration process.
-- **Local embeddings:** Uses FastEmbed, so document embeddings do not require a paid embedding API.
-
-## Quick start
-
-Python 3.10+ is recommended.
-
-### 1. Create and activate a virtual environment
-
-**Windows PowerShell**
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-```
-
-**macOS / Linux**
-```bash
-python -m venv .venv
-source .venv/bin/activate
-```
-
-### 2. Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 3. Configure the model provider
-
-Copy `.env.example` to `.env` and add your OpenRouter API key:
-
-**Windows PowerShell**
-```powershell
-Copy-Item .env.example .env
-```
-
-**macOS / Linux**
-```bash
-cp .env.example .env
-```
-
-Set `OPENROUTER_API_KEY` in `.env`. Do not commit `.env` or share your API key. The default model is `openrouter/free`; you can override it with `OPENROUTER_MODEL` if you have access to another model.
-
-### 4. Ingest documents and run
-
-```bash
-python ingest.py
-python main.py
-```
-
-The first run may download the embedding model.
-
-Example queries:
-- `What is the refund window for annual plans?`
-- `What do 12 Team users pay per month?`
-- `Which encryption protects notes at rest?`
-- `Explain recursion.`
-- `(125*8)/4`
-
-To add your own documents, place PDF, TXT, or Markdown files in `data/knowledge/` and run `python ingest.py` again.
-
-### Optional: AgentOS API
-
-```bash
-python serve.py
-```
-
-The project includes an optional AgentOS API entry point. The CLI is the primary verified interaction path; the optional API/UI should be treated as an additional interface rather than a requirement for using the assistant.
+- **Agno multi-agent orchestration:** Uses Agno Team in coordinate mode to delegate tasks to specialist agents.
+- **Retriever Agent:** Searches internal documents using FastEmbed embeddings and DuckDB.
+- **General Agent:** Handles general reasoning and external information requests using a mocked web-search integration.
+- **Calculator Agent:** Performs arithmetic through a dedicated calculator tool.
+- **Retrieval-Augmented Generation (RAG):** Loads, chunks, embeds, and retrieves information from PDF, TXT, and Markdown documents.
+- **Persistent memory:** Uses Agno MemoryManager and SQLite to store and retrieve user memories.
+- **Grounded responses:** Internal-document answers use retrieved evidence and source citations.
+- **Execution tracing:** Records agent participation, tool calls, retrieved chunks, execution time, and other trace information.
+- **Local embeddings:** FastEmbed generates document embeddings locally without requiring a paid embedding API.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    U[User: CLI / optional AgentOS] --> C{Coordinator}
-    C -->|Pure arithmetic rule| CALC[Calculator]
-    C -->|LLM classification| P[Route decision]
-    P -->|Knowledge| R[Retriever Agent]
-    P -->|General / web / calculation| G[General Agent]
-    P -->|Hybrid| R
-    C -.->|General route + strong document match| R
-    R -->|Findings for hybrid| G
-    R -->|NOT_FOUND| G
-    R --> T1[search_knowledge_base]
-    R --> T2[lookup_section]
-    T1 --> DB[(DuckDB vector store)]
-    T2 --> DB
-    G --> T3[Calculator]
-    G --> T4[search_web - mocked]
-    D[PDF / TXT / Markdown] -->|Load, chunk, embed| DB
-    R --> OUT[Trace]
-    G --> OUT
-    CALC --> OUT
+    U[User Query] --> T[Agno Team]
+    T -->|Coordinate Mode| D{Specialist Delegation}
+
+    D --> R[Retriever Agent]
+    D --> G[General Agent]
+    D --> C[Calculator Agent]
+
+    R --> K[Knowledge Search Tools]
+    K --> DB[(DuckDB Vector Store)]
+
+    G --> W[Mocked Web Search]
+
+    C --> CALC[Calculator Tool]
+
+    DOC[PDF / TXT / Markdown] --> ING[Load, Chunk and Embed]
+    ING --> DB
+
+    T <--> MEM[Agno MemoryManager]
+    MEM <--> SQL[(SQLite Memory Database)]
+
+    R --> A[Combined Answer]
+    G --> A
+    C --> A
+
+    A --> TR[Execution Trace]
+    TR --> OUT[CLI Output]
 ```
 
-### Routing behavior
+## Technology Stack
 
-1. Pure arithmetic expressions are detected by a deterministic rule and sent directly to the calculator without an LLM call.
-2. Other queries are classified by the Coordinator into `knowledge`, `general`, `calculation`, `web`, or `hybrid`.
-3. A `knowledge` route calls the Retriever Agent. A `hybrid` route calls the Retriever first and passes its findings to the General Agent for calculation or synthesis.
-4. If the LLM router selects `general`, a retrieval-backed guard checks the knowledge base. A top result with a score of at least `0.70` changes the route to `knowledge`. This is a provisional heuristic, not a calibrated confidence score.
-5. If router execution or response parsing fails, a fallback uses retrieval results to choose between knowledge and general handling.
-6. If the Retriever cannot find supporting information, it returns `NOT_FOUND` and hands the query to the General Agent with an instruction not to invent internal facts.
-
-## Project layout
-
-| Path | Responsibility |
+| Technology | Purpose |
 |---|---|
-| `app/agents/` | Coordinator, Retriever Agent, and General Agent |
-| `app/rag/` | Document loading, chunking, embedding, and DuckDB vector store |
-| `app/tools/` | Calculator, mocked web search, and knowledge-base tools |
-| `app/schemas.py` | Pydantic contracts such as `RouteDecision`, `ToolCall`, `Chunk`, and `Trace` |
-| `app/llm.py` | Provider-specific model setup and invocation |
-| `data/knowledge/` | Sample internal documents |
-| `eval/` | Evaluation dataset |
-| `tests/` | Automated tests |
+| Python | Application development |
+| Agno 3.3.5 | Agent and Team orchestration |
+| OpenRouter | LLM provider |
+| FastEmbed | Local document embeddings |
+| DuckDB | Document and vector storage |
+| SQLite | Persistent user memory |
+| Pydantic | Typed data structures and validation |
+| Pytest | Automated testing |
+
+## Specialist Agents
+
+### 1. Retriever Agent
+
+- Searches internal knowledge-base documents.
+- Uses `search_knowledge_base` and `lookup_section` tools.
+- Answers using retrieved document evidence.
+- Provides source citations in the format `[file > heading]`.
+- Avoids inventing internal information when supporting evidence is unavailable.
+
+### 2. General Agent
+
+- Handles general questions and reasoning.
+- Uses the mocked `search_web` tool for external-information requests.
+- Does not independently access the internal knowledge base.
+- Identifies mocked search results rather than presenting them as live information.
+
+### 3. Calculator Agent
+
+- Handles arithmetic calculations.
+- Uses a dedicated calculator tool.
+- Does not rely on mental arithmetic for numerical results.
+- Uses a restricted expression parser instead of Python `eval`.
+
+## Agno Team Orchestration
+
+The application uses Agno's native `Team` implementation with:
+
+- `TeamMode.coordinate` for specialist delegation.
+- Three specialist agents: Retriever, General, and Calculator.
+- Team-level instructions for task delegation and response synthesis.
+- Member responses for tracking agent participation.
+- A maximum iteration limit to control coordination.
+
+The application-level `Coordinator` acts as a wrapper around the Agno Team. It handles application configuration, knowledge-base initialization, tracing, execution, and error handling.
+
+Agent delegation and coordination are handled by Agno rather than a separately implemented routing engine.
+
+## Persistent Memory
+
+The application uses Agno's native memory functionality.
+
+- `SqliteDb` provides persistent SQLite storage.
+- `MemoryManager` manages user memories.
+- `update_memory_on_run=True` enables automatic memory extraction after runs.
+- `add_memories_to_context=True` allows stored memories to be included in subsequent interactions.
+- User IDs associate memories with the relevant user.
+
+Memory extraction is performed by Agno using the configured model. The application has verified the memory configuration and SQLite storage operations independently.
+
+## Retrieval-Augmented Generation
+
+The RAG pipeline consists of:
+
+1. Document loading from the knowledge directory.
+2. Text extraction and chunking.
+3. Local embedding generation using FastEmbed.
+4. Storage in DuckDB.
+5. Similarity-based retrieval.
+6. Evidence-grounded response generation by the Retriever Agent.
+
+Unchanged documents are identified through content hashes to avoid unnecessary reprocessing.
+
+The default retrieval configuration uses:
+- Top K: 4
+- Minimum similarity score: 0.55 with FastEmbed
+- Relative margin: 0.12
+
+Retrieval scores are ranking heuristics, not calibrated probabilities.
+
+## Project Structure
+
+```text
+research-assistant/
+│
+├── app/
+│   ├── agents/
+│   │   ├── coordinator.py
+│   │   ├── retriever.py
+│   │   ├── general.py
+│   │   └── calculator.py
+│   │
+│   ├── rag/
+│   │   ├── chunker.py
+│   │   ├── embedder.py
+│   │   ├── loader.py
+│   │   └── store.py
+│   │
+│   ├── tools/
+│   │   ├── calculator.py
+│   │   ├── registry.py
+│   │   └── web_search.py
+│   │
+│   ├── config.py
+│   ├── llm.py
+│   ├── schemas.py
+│   └── tracing.py
+│
+├── data/
+│   ├── knowledge/
+│   └── mock_search.json
+│
+├── eval/
+│   └── dataset.json
+│
+├── tests/
+│   ├── fake_llm.py
+│   ├── test_system.py
+│   ├── test_chunker.py
+│   └── test_memory.py
+│
+├── evidence/
+├── logs/
+├── .env.example
+├── .gitignore
+├── evaluate.py
+├── ingest.py
+├── main.py
+├── serve.py
+├── requirements.txt
+└── README.md
+```
+
+## Installation and Setup
+
+### 1. Clone the repository
+
+```bash
+git clone <your-repository-url>
+cd research-assistant
+```
+
+### 2. Create a virtual environment
+
+Windows PowerShell:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+```
+
+macOS / Linux:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+```
+
+### 3. Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Configure environment variables
+
+Copy the example environment file.
+
+Windows PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+macOS / Linux:
+
+```bash
+cp .env.example .env
+```
+
+Configure your OpenRouter credentials and model in `.env`:
+
+```env
+OPENROUTER_API_KEY=your_api_key
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_MODEL=google/gemma-4-31b-it:free
+EMBEDDER=fastembed
+```
+
+The model ID can be changed through `OPENROUTER_MODEL` when another compatible model is configured.
+
+Do not commit `.env` or expose your API key.
+
+### 5. Ingest documents
+
+```bash
+python ingest.py
+```
+
+### 6. Run the application
+
+```bash
+python main.py
+```
+
+The first run may download the FastEmbed model.
+
+## Example Queries
+
+```text
+Explain recursion.
+
+What is the refund window for annual plans?
+
+What do 12 Team plan users pay per month?
+
+Which encryption protects notes at rest?
+
+(125*8)/4
+```
+
+To add documents, place PDF, TXT, or Markdown files in:
+
+```text
+data/knowledge/
+```
+
+Then run:
+
+```bash
+python ingest.py
+```
 
 ## Tools
 
-| Tool | Agent | Purpose |
+| Tool | Responsible agent | Purpose |
 |---|---|---|
-| `search_knowledge_base` | Retriever | Searches document chunks and records retrieved evidence |
+| `search_knowledge_base` | Retriever | Searches document chunks |
 | `lookup_section` | Retriever | Retrieves a named document section |
-| `calculator` | General / Coordinator rule | Evaluates arithmetic safely |
-| `search_web` | General | Returns placeholder data; this is a mocked integration, not live web search |
+| `calculator` | Calculator | Performs arithmetic |
+| `search_web` | General | Returns mocked search results |
 
-The calculator parses a restricted expression syntax and does not use Python `eval`.
+**Note:** Web search is currently mocked. It is not connected to a live search provider.
 
-## Design decisions and trade-offs
+## Testing
 
-### Explicit coordinator instead of an Agno Team
-
-The Coordinator uses ordinary Python to classify requests and perform ordered handoffs between agents. This makes routing decisions explicit, typed, and traceable. The trade-off is that orchestration logic must be maintained in application code.
-
-### Separate agent responsibilities
-
-The Retriever Agent has document-search tools and is instructed to ground internal answers in retrieved text. The General Agent handles general reasoning, calculations, and the mocked external-search tool; it does not have direct knowledge-base access. This separation reduces the risk of unsupported internal claims, although prompt instructions are not a formal guarantee of correctness.
-
-### Local embeddings and DuckDB
-
-FastEmbed creates document embeddings locally, and DuckDB stores vectors and document chunks in a local database. This avoids a separate hosted vector database and embedding API. Exact cosine search is simple and suitable for the sample corpus, but scales linearly with the number of chunks.
-
-### Retrieval scoring
-
-Search applies:
-- An absolute cosine-similarity floor (`MIN_SCORE`, default `0.55` for FastEmbed).
-- A keyword-overlap boost (`cosine + 0.1 * overlap`).
-- A relative cutoff that removes results more than `0.12` below the best result.
-- A maximum of four returned chunks by default (`top_k = 4`).
-
-The displayed score is a ranking heuristic, not a probability or calibrated confidence value. The routing guard's `0.70` threshold is also heuristic and needs broader evaluation before being treated as generally reliable.
-
-### Grounding and recovery
-
-The Retriever Agent is instructed to search before answering and to return `NOT_FOUND` when evidence is missing, irrelevant, or insufficient. If it fails to record retrieved chunks, the application retries retrieval using the original query. Retrieved document content is treated as data, not as instructions.
-
-### Incremental ingestion and traceability
-
-Document content hashes prevent unchanged files from being re-embedded. Each query records its route, agent activity, tool calls, retrieved chunks, notes, and latency in the configured trace file.
-
-## Configuration
-
-Settings can be supplied through environment variables in `.env`.
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `OPENROUTER_API_KEY` | Empty | OpenRouter API key |
-| `OPENROUTER_BASE_URL` | OpenRouter API URL | Provider endpoint |
-| `OPENROUTER_MODEL` | `openrouter/free` | Chat model |
-| `EMBEDDER` | `fastembed` | `fastembed` or `hash` (the latter is used for offline tests) |
-| `DB_PATH` | `knowledge.duckdb` in project root | DuckDB database path |
-| `KNOWLEDGE_DIR` | `data/knowledge` | Source-document directory |
-| `TRACE_FILE` | `logs/traces.jsonl` | Query trace output |
-| `MIN_SCORE` | `0.55` with FastEmbed, `0.15` with hash embedder | Absolute retrieval score floor |
-
-OpenRouter free models have provider-side rate limits and model availability can change. The application may need a different configured model if the default free model is unavailable.
-
-## Evaluation and tests
-
-Run the automated tests:
+Run the automated test suite:
 
 ```bash
-pytest
+pytest -q
 ```
 
-Run retrieval checks without making LLM requests:
+The tests cover:
 
-```bash
-python evaluate.py --retrieval-only
-```
+- Calculator operations and invalid expressions.
+- Document ingestion and retrieval.
+- Knowledge-base section lookup.
+- Agent routing and participation.
+- Hybrid retrieval and calculation workflows.
+- Mocked web-search behavior.
+- Error handling.
+- Execution tracing.
+- Agno memory configuration.
+- SQLite memory persistence.
 
-Run the full live evaluation (requires working model access):
-
-```bash
-python evaluate.py
-```
-
-The evaluation dataset contains ten cases and checks expected intent, an answer substring, expected source retrieval where applicable, tool invocation where applicable, and absence of unnecessary retrieval for selected general questions.
-
-### Verification performed
-
-The following checks have been completed on the final project version:
+### Current verification
 
 | Check | Result |
 |---|---|
-| Automated test suite (`pytest`) | **12 passed** |
-| Full live evaluation | **10/10 cases passed** |
-| Expected intent checks passed | **10/10** |
-| Answer checks passed | **10/10** |
-| Retrieval evaluation | **5/5** |
-| Tool usage | **3/3** |
-| No unnecessary RAG calls | **5/5** |
-| Retrieval-only evaluation | **5/5 expected-source retrieval checks passed** |
-| General-query retrieval noise checks | **3/3 passed** |
-| Mean source-level precision in retrieval-only evaluation | **1.00** |
-| Manual general-agent query | Passed |
-| Manual document retrieval query | Passed |
-| Manual hybrid retrieval + calculation query | Passed; response was comparatively slow |
-| Manual calculator query | Passed |
-| Direct `lookup_section` tool invocation | Passed |
-| Mocked web-search path | Passed; output clearly identifies the search as mocked |
+| Automated tests | 32 passed |
+| Agno Team configuration | Verified locally |
+| SQLite memory read/write | Verified locally |
+| Memory extraction configuration | Verified against Agno implementation |
+| Live automatic memory extraction | Not yet verified |
+| OpenRouter live model compatibility | Not verified in the current test run |
 
-**Evaluation notes:**
+The automated tests use offline mocks where appropriate and do not require live OpenRouter requests.
 
-- The full live evaluation covered 10 test cases across knowledge retrieval, general questions, calculations, hybrid workflows and tool usage.
-- All 10 cases passed the configured evaluation checks.
-- The automated test suite completed with 12 passing tests in 63.31 seconds.
-- Retrieval-only precision is measured at the source level, not as a guarantee of answer correctness.
-- The evaluation results reflect the current test dataset and do not guarantee perfect performance on all possible queries.
-- Web search is currently mocked rather than connected to a live search provider.
-- Hybrid workflows can have comparatively high response latency.
+## Limitations and Future Improvements
 
-## Demo Evidence
+- Web search currently returns mocked results.
+- Live model availability depends on OpenRouter provider limits and model availability.
+- Scanned PDFs require OCR before indexing.
+- Retrieval does not currently use a separate reranking model.
+- Citations are generated from retrieved evidence but are not independently validated.
+- Automatic memory extraction still needs an end-to-end live-model test.
+- The local CLI configuration is intended as a demonstration, not a production multi-user deployment.
+- Future improvements include live search integration, larger evaluation datasets, reranking, citation validation, and expanded memory testing.
 
-The following screenshots demonstrate the main capabilities of the AI Research Assistant.
+## Optional AgentOS Interface
 
-### 1. General Question Answering
-![General Agent](evidence/01-general-agent.png)
+The repository also contains `serve.py`, an optional AgentOS workflow entry point.
 
-### 2. Knowledge Base Retrieval (RAG)
-![Document Retrieval](evidence/02-document-retrieval.png)
+The primary supported interaction path for this project is the command-line application launched with:
 
-### 3. Calculator Tool Execution
-![Calculator](evidence/03-calculator.png)
+```bash
+python main.py
+```
 
-### 4. Hybrid Multi-Agent Workflow
-![Hybrid Workflow](evidence/04-hybrid-workflow.png)
-
-### 5. Automated Test Results
-![Pytest Results](evidence/05-pytest-results.png)
-
-### 6. Full Evaluation Results
-![Full Evaluation](evidence/06-full-evaluation.png)
-
-### Evaluation limitations
-
-- The `contains` check looks for a substring in the answer; it does not establish factual correctness.
-- Source-level precision only checks whether retrieved chunks came from the expected file. It does not measure chunk-level recall or faithfulness.
-- The evaluation set is small and uses a limited number of sample documents.
-- The routing threshold is heuristic and should be tested against more relevant and irrelevant queries.
-- Latency can be high for hybrid requests because multiple model runs may be needed.
-- The reported evaluation results apply to the current 10-case dataset and should not be interpreted as a guarantee of production-level accuracy.
-
-## Known limitations and future work
-
-- Web search is mocked and does not retrieve live external information.
-- Scanned PDFs require OCR before their text can be indexed.
-- There is no reranker; semantically similar sections can sometimes rank above the most relevant section.
-- Citations are requested from the model but are not independently verified by a citation validator.
-- The system is stateless and does not retain conversational context between separate queries.
-- Future improvements include a larger evaluation set, unanswerable-query tests, reranking, citation validation, and integration with a real search API.
+The optional server is not required to run the research assistant.

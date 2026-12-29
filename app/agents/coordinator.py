@@ -1,142 +1,210 @@
-"""Coordinator: classify, plan which agents run, hand results between them."""
-import json
-import re
+
+"""Agno Team coordinator with persistent user memory."""
+
 import time
+import uuid
 
-from pydantic import ValidationError
+from agno.team import Team
+from agno.team.mode import TeamMode
+from agno.db.sqlite import SqliteDb
 
-from app.agents import general, retriever
+from app.agents import calculator, general, retriever
 from app.config import Settings
-from app.llm import LLMError, build_agent, run_agent
+from app.llm import LLMError, build_model, run_team
 from app.rag.store import KnowledgeBase
 from app.schemas import RouteDecision, Trace
-from app.tools.calculator import calculate
 from app.tracing import write_trace
-
-ROUTER_INSTRUCTIONS = [
-    "You are a query router. You never answer the question.",
-    'Reply with JSON only: {"intent": "...", "agents": [...], "reason": "one sentence"}',
-    "intent=knowledge, agents=[retriever]: answerable from the listed documents.",
-    "intent=general, agents=[general]: common knowledge, writing or reasoning.",
-    "intent=calculation, agents=[general]: arithmetic not needing documents.",
-    "intent=web, agents=[general]: recent or external information.",
-    "intent=hybrid, agents=[retriever, general]: needs a document fact AND then "
-    "calculation, comparison or outside knowledge.",
-    "Do not choose retriever unless the documents are plausibly relevant.",
-]
-ARITHMETIC = re.compile(r"^\s*(?:(?:what is|what's|calculate|compute)\s+)?([\d\s.+\-*/^()%]+?)\s*[=?]*\s*$", re.I)
-
-
-def rule_route(query: str) -> str | None:
-    """Return the expression when the query is pure arithmetic (no LLM needed)."""
-    match = ARITHMETIC.match(query)
-    if match and re.search(r"[\d)]\s*[+\-*/^%]\s*[\d(]", match.group(1)):
-        return match.group(1)
-    return None
-
-
-def parse_route(reply: str) -> RouteDecision:
-    """Free models often wrap JSON in prose, so extract then validate."""
-    match = re.search(r"\{.*\}", reply, re.S)
-    data = json.loads(match.group(0) if match else reply)
-    decision = RouteDecision(**{**data, "method": "llm"})
-    # The plan must agree with the intent; the intent wins.
-    plan = {"knowledge": ["retriever"], "hybrid": ["retriever", "general"]}
-    return decision.model_copy(update={"agents": plan.get(decision.intent, ["general"])})
 
 
 class Coordinator:
-    def __init__(self, settings: Settings | None = None):
-        self.settings = settings or Settings()
-        self.kb = KnowledgeBase(self.settings)
-        self.kb.ingest()
+    """Application-level manager for the Agno multi-agent system."""
 
-    
-    def classify(self, query: str, trace: Trace) -> RouteDecision:
-        catalog = "\n".join(
-            f"- {d}: {', '.join(h)}"
-            for d, h in self.kb.catalog().items()
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        user_id: str = "local-user",
+        session_id: str | None = None,
+    ):
+        self.settings = settings or Settings()
+        self.user_id = user_id
+        self.session_id = session_id or str(uuid.uuid4())
+
+        self.memory_db = SqliteDb(
+            db_file=self.settings.memory_db_path,
         )
-        router = build_agent(self.settings, "Coordinator", ROUTER_INSTRUCTIONS)
+
+        self.kb = KnowledgeBase(self.settings)
 
         try:
-            decision = parse_route(
-                run_agent(
-                    router,
-                    f"Documents:\n{catalog}\n\nQuery: {query}",
-                    trace,
-                )
+            self.kb.ingest()
+        except Exception:
+            self.kb.close()
+            if self.memory_db.db_engine:
+                self.memory_db.db_engine.dispose()
+            raise
+
+    def close(self) -> None:
+        """Close application database connections."""
+
+        self.kb.close()
+
+        if self.memory_db.db_engine:
+            self.memory_db.db_engine.dispose()
+
+    def _build_team(self, trace: Trace) -> Team:
+        """Create the Agno Team with specialist agents and persistent memory."""
+
+        return Team(
+            name="AI Research Assistant",
+            mode=TeamMode.coordinate,
+            model=build_model(self.settings),
+            db=self.memory_db,
+            enable_agentic_memory=False,
+            update_memory_on_run=True,
+            add_memories_to_context=True,
+            members=[
+                retriever.build_retriever_agent(
+                    self.settings, self.kb, trace
+                ),
+                general.build_general_agent(
+                    self.settings, trace
+                ),
+                calculator.build_calculator_agent(
+                    self.settings, trace
+                ),
+            ],
+            instructions=[
+                "You are the coordinator of an AI Research Assistant.",
+                "Delegate internal document questions to the Retriever Agent.",
+                "Delegate arithmetic and calculation questions to the Calculator Agent.",
+                "The Calculator Agent must handle all arithmetic calculations.",
+                "Never calculate mentally or let the General Agent perform arithmetic.",
+                "Delegate general reasoning and external information questions "
+                "to the General Agent.",
+                "For questions requiring internal evidence and calculations, "
+                "use both the Retriever Agent and Calculator Agent.",
+                "For questions requiring internal evidence and general reasoning, "
+                "use the relevant specialist agents.",
+                "Use retrieved document evidence for internal company facts.",
+                "Never invent internal facts or citations.",
+                "Preserve citations from the Retriever Agent.",
+                "Clearly identify mocked web-search results as mocked.",
+                "Combine specialist findings into one accurate answer.",
+            ],
+            max_iterations=4,
+            store_member_responses=True,
+            show_members_responses=True,
+            telemetry=False,
+        )
+
+    def _record_route(self, trace: Trace) -> None:
+        """Determine participation from actual agent and tool activity."""
+
+        participated = set(trace.agents_used)
+        called_tools = {call.tool for call in trace.tool_calls}
+
+        used_retriever = (
+            retriever.NAME in participated
+            or bool(
+                called_tools
+                & {"search_knowledge_base", "lookup_section"}
             )
+        )
 
-            # Preserve explicit web, calculation, knowledge and hybrid decisions.
-            if decision.intent != "general":
-                return decision
+        used_general = (
+            general.NAME in participated
+            or "search_web" in called_tools
+        )
 
-            # Check whether a general-routed query strongly matches a document.
-            hits = self.kb.search(query)
+        used_calculator = (
+            calculator.NAME in participated
+            or "calculator" in called_tools
+        )
 
-            if hits and hits[0].score is not None and hits[0].score >= 0.70:
-                trace.notes.append(
-                    f"Routing guard: strong document match ({hits[0].score}); "
-                    "overrode general route with knowledge."
-                )
-                return RouteDecision(
-                    intent="knowledge",
-                    agents=["retriever"],
-                    reason="Strong match found in the internal knowledge base.",
-                    method="fallback",
-                )
+        agents = []
 
-            return decision
+        if used_retriever:
+            agents.append("retriever")
 
-        except (LLMError, ValueError, TypeError, ValidationError) as error:
-            trace.notes.append(f"Router fallback: {type(error).__name__}")
-            found = bool(self.kb.search(query))
+        if used_general:
+            agents.append("general")
 
-            return RouteDecision(
-                intent="knowledge" if found else "general",
-                agents=["retriever" if found else "general"],
-                reason="Router unavailable; decided by retrieval relevance.",
-                method="fallback",
+        if used_calculator:
+            agents.append("calculator")
+
+        if not agents:
+            trace.route = None
+            trace.notes.append(
+                "Agno did not provide verifiable specialist participation."
             )
+            return
 
+        if len(agents) > 1:
+            intent = "hybrid"
+        elif used_retriever:
+            intent = "knowledge"
+        elif used_calculator:
+            intent = "calculation"
+        elif "search_web" in called_tools:
+            intent = "web"
+        else:
+            intent = "general"
+
+        trace.route = RouteDecision(
+            intent=intent,
+            agents=agents,
+            method="llm",
+            reason="Agno Team coordinated the specialist agents.",
+        )
 
     def ask(self, query: str) -> Trace:
-        trace, start = Trace(query=query), time.perf_counter()
+        """Execute a query through the Agno Team and capture its trace."""
+
+        trace = Trace(query=query)
+        start = time.perf_counter()
+
         try:
-            self._handle(query, trace)
+            team = self._build_team(trace)
+
+            output = run_team(
+                team,
+                query,
+                trace,
+                user_id=self.user_id,
+                session_id=self.session_id,
+            )
+
+            trace.answer = str(output.content).strip()
+
+            for response in output.member_responses or []:
+                name = getattr(response, "agent_name", None)
+
+                if name and name not in trace.agents_used:
+                    trace.agents_used.append(name)
+
+            self._record_route(trace)
+
         except LLMError as error:
             trace.answer = f"The model request failed. {error}"
-            if trace.route and "retriever" in trace.route.agents and not trace.chunks:
-                trace.add_chunks(self.kb.search(query))  # local, needs no LLM
-        if any(c.tool == "search_web" for c in trace.tool_calls):
-            trace.answer += "\n\n[Web search is MOCKED: placeholder data, not live results.]"
+            trace.notes.append(
+                "The request could not be completed by the Agno Team."
+            )
+
+        except Exception as error:
+            trace.answer = (
+                "The AI Research Assistant encountered an unexpected error: "
+                f"{type(error).__name__}: {error}"
+            )
+            trace.notes.append(
+                f"Coordinator error: {type(error).__name__}: {error}"
+            )
+
+        if any(call.tool == "search_web" for call in trace.tool_calls):
+            trace.answer += (
+                "\n\n[Web search is MOCKED: placeholder data, not live results.]"
+            )
+
         trace.seconds = round(time.perf_counter() - start, 2)
         write_trace(trace, self.settings.trace_file)
+
         return trace
-
-    def _handle(self, query: str, trace: Trace) -> None:
-        if expression := rule_route(query):
-            trace.route = RouteDecision(intent="calculation", agents=["general"], method="rule",
-                                        reason="Pure arithmetic: calculator called without an LLM.")
-            result = calculate(expression)
-            trace.agents_used.append(general.NAME)
-            trace.record(general.NAME, "calculator", {"expression": expression}, result)
-            trace.answer = f"{expression} = {result['value']}" if result["ok"] else result["error"]
-            return
-
-        trace.route = self.classify(query, trace)
-        if "retriever" not in trace.route.agents:
-            trace.answer = general.run(query, self.settings, trace)
-            return
-
-        findings = retriever.run(query, self.settings, self.kb, trace)
-        if findings.startswith("NOT_FOUND"):
-            trace.notes.append("Nothing relevant in the documents; handed over to General Agent.")
-            trace.answer = general.run(
-                query, self.settings, trace,
-                "No relevant information was found. Say so before anything else.")
-        elif "general" in trace.route.agents:
-            trace.answer = general.run(query, self.settings, trace, findings)
-        else:
-            trace.answer = findings  # no extra synthesis call needed
